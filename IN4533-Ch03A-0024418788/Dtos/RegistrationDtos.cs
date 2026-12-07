@@ -9,6 +9,7 @@ public record RegistrationDto(
 public class CreateRegistrationRequest
 {
     // TODO(ch3a-T2): MemberId must be a positive integer.
+    [Range(1, int.MaxValue)]
     public int MemberId { get; set; }
 }
 
@@ -16,5 +17,7 @@ public class UpdateRegistrationStatusRequest
 {
     // TODO(ch3a-T2): a missing status must be rejected with 400. Hint: a non-nullable enum silently
     //   becomes Pending (its default), so make the property nullable and mark it [Required].
+    
+    [Required]
     public RegistrationStatus? Status { get; set; }
 }
