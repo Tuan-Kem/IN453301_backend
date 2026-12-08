@@ -11,8 +11,7 @@ public class AppDbContext : DbContext
     public DbSet<Member> Members => Set<Member>();
     public DbSet<Registration> Registrations => Set<Registration>();
 
-    protected override void OnModelCreating(ModelBuilder mb)
-    {
-        // TODO(ch3a-T3): load every IEntityTypeConfiguration in this assembly (ApplyConfigurationsFromAssembly).
-    }
+     protected override void OnModelCreating(ModelBuilder mb)
+        => mb.ApplyConfigurationsFromAssembly(typeof(AppDbContext).Assembly);
+
 }

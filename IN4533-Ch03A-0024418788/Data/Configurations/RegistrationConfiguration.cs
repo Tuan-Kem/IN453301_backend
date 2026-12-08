@@ -15,5 +15,29 @@ public class RegistrationConfiguration : IEntityTypeConfiguration<Registration>
         // TODO(ch3a-T3): relationship Registration -> Course (HasOne/WithMany/HasForeignKey, DeleteBehavior.Restrict).
         // TODO(ch3a-T3): relationship Registration -> Member (same pattern).
         // TODO(ch3a-T3): unique index on (CourseId, MemberId).
+
+        b.ToTable("registrations", t => t.HasCheckConstraint(
+            "ck_registrations_status", "\"Status\" IN ('pending', 'confirmed', 'cancelled')")); // CHECK constraint on Status
+        b.HasKey(r => r.Id);
+
+        // Store the enum as a lowercase string ("pending") so that rows are readable in psql.
+        b.Property(r => r.Status)
+         .HasMaxLength(20)
+         .HasConversion(
+             v => v.ToString().ToLowerInvariant(),
+             s => Enum.Parse<RegistrationStatus>(s, true));
+
+        b.HasOne(r => r.Course)              // each registration belongs to one course
+         .WithMany(c => c.Registrations)     // a course has many registrations
+         .HasForeignKey(r => r.CourseId)
+         .OnDelete(DeleteBehavior.Restrict); // a course with registrations cannot be deleted
+
+        b.HasOne(r => r.Member)
+         .WithMany(m => m.Registrations)
+         .HasForeignKey(r => r.MemberId)
+         .OnDelete(DeleteBehavior.Restrict);
+
+        // One registration per (course, member).
+        b.HasIndex(r => new { r.CourseId, r.MemberId }).IsUnique();
     }
 }
