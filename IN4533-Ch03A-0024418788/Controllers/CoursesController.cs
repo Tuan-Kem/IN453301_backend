@@ -22,17 +22,42 @@ public class CoursesController : ControllerBase
     // TODO(ch3a-T4): 200 with the DTO, or a 404 Problem Details when GetAsync returns null
     //   (Problem(title: "Not Found", detail: ..., statusCode: StatusCodes.Status404NotFound)).
     [HttpGet("{id:int}")]
-    public Task<ActionResult<CourseDetailDto>> GetById(int id) => throw new NotImplementedException("TODO(ch3a-T4)");
-
+    [ProducesResponseType<CourseDetailDto>(StatusCodes.Status200OK)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
+    public async Task<ActionResult<CourseDetailDto>> GetById(int id)
+    {
+        var dto = await _courses.GetAsync(id);
+        return dto is null
+            ? Problem(title: "Not Found", detail: $"Course {id} does not exist.", statusCode: StatusCodes.Status404NotFound)
+            : Ok(dto);
+    }
     // TODO(ch3a-T4): 201 with a Location header: this.ToActionResult(result, dto => CreatedAtAction(nameof(GetById), new { id = dto.Id }, dto)).
     [HttpPost]
-    public Task<IActionResult> Create(CreateCourseRequest request) => throw new NotImplementedException("TODO(ch3a-T4)");
-
+    [ProducesResponseType<CourseDto>(StatusCodes.Status201Created)]
+    [ProducesResponseType<ValidationProblemDetails>(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status409Conflict)]
+    public async Task<IActionResult> Create(CreateCourseRequest request)
+    {
+        var result = await _courses.CreateAsync(request);   // 400 is automatic when the DTO is invalid
+        return this.ToActionResult(result,
+            dto => CreatedAtAction(nameof(GetById), new { id = dto.Id }, dto));
+    }
     // TODO(ch3a-T4): 200 with the updated course, or 404 / 409 through this.ToActionResult(...).
     [HttpPut("{id:int}")]
-    public Task<IActionResult> Update(int id, UpdateCourseRequest request) => throw new NotImplementedException("TODO(ch3a-T4)");
+    [ProducesResponseType<CourseDto>(StatusCodes.Status200OK)]
+    [ProducesResponseType<ValidationProblemDetails>(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status409Conflict)]
+    public async Task<IActionResult> Update(int id, UpdateCourseRequest request)
+        => this.ToActionResult(await _courses.UpdateAsync(id, request), dto => Ok(dto));
+
 
     // TODO(ch3a-T4): 204 No Content, or 404 / 409 through this.ToActionResult(...).
     [HttpDelete("{id:int}")]
-    public Task<IActionResult> Delete(int id) => throw new NotImplementedException("TODO(ch3a-T4)");
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status409Conflict)]
+    public async Task<IActionResult> Delete(int id)
+        => this.ToActionResult(await _courses.DeleteAsync(id), _ => NoContent());
+
 }
