@@ -14,14 +14,28 @@ public class MembersController : ControllerBase
 
     // TODO(ch3a-T5): Ok(await _members.GetAllAsync(page, size)); limit page and size like CoursesController.
     [HttpGet]
-    public Task<ActionResult<IReadOnlyList<MemberDto>>> GetAll([FromQuery] int page = 1, [FromQuery] int size = 10)
-        => throw new NotImplementedException("TODO(ch3a-T5)");
+    [ProducesResponseType<IReadOnlyList<MemberDto>>(StatusCodes.Status200OK)]
+    public async Task<ActionResult<IReadOnlyList<MemberDto>>> GetAll(
+        [FromQuery, Range(1, 10_000)] int page = 1,
+        [FromQuery, Range(1, 100)] int size = 10)
+        => Ok(await _members.GetAllAsync(page, size));
 
     // TODO(ch3a-T5): 200 or 404 Problem Details.
     [HttpGet("{id:int}")]
-    public Task<ActionResult<MemberDto>> GetById(int id) => throw new NotImplementedException("TODO(ch3a-T5)");
-
+    [ProducesResponseType<MemberDto>(StatusCodes.Status200OK)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
+    public async Task<ActionResult<MemberDto>> GetById(int id)
+    {
+        var dto = await _members.GetAsync(id);
+        return dto is null
+            ? Problem(title: "Not Found", detail: $"Member {id} does not exist.", statusCode: StatusCodes.Status404NotFound)
+            : Ok(dto);
+    }
     // TODO(ch3a-T5): 201 with Location (CreatedAtAction) or 409 through this.ToActionResult(...).
-    [HttpPost]
-    public Task<IActionResult> Create(CreateMemberRequest request) => throw new NotImplementedException("TODO(ch3a-T5)");
+    [ProducesResponseType<MemberDto>(StatusCodes.Status201Created)]
+    [ProducesResponseType<ValidationProblemDetails>(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status409Conflict)]
+    public async Task<IActionResult> Create(CreateMemberRequest request)
+        => this.ToActionResult(await _members.CreateAsync(request),
+            dto => CreatedAtAction(nameof(GetById), new { id = dto.Id }, dto));
 }
