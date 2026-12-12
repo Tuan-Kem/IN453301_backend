@@ -1,14 +1,22 @@
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using EduHub.Api.Caching;
 using EduHub.Api.Data;
 using EduHub.Api.Diagnostics;
 using EduHub.Api.Domain;
 using EduHub.Api.FakeWeather;
 using EduHub.Api.Middleware;
+using EduHub.Api.Security;
 using EduHub.Api.Services;
+using EduHub.Api.Weather;
+using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Http.Resilience;
+using Microsoft.IdentityModel.Tokens;
+using Polly;
 using Scalar.AspNetCore;
-
 var builder = WebApplication.CreateBuilder(args);
 var cfg = builder.Configuration;
 
@@ -34,11 +42,17 @@ builder.Services.AddScoped<IMemberService, MemberService>();
 builder.Services.AddScoped<IRegistrationService, RegistrationService>();
 
 // ---- ch3b-T1 / T2: caching -------------------------------------------------------------------
-builder.Services.AddMemoryCache();                                        // IMemoryCache in the app's RAM (given)
+builder.Services.AddMemoryCache(); 
+builder.Services.AddStackExchangeRedisCache(o =>                          // T2: IDistributedCache backed by Redis
+{
+    o.Configuration = cfg["Redis:ConnectionString"];
+    o.InstanceName = "eduhub:";                                           // key prefix, avoids clashes with other apps
+});                                       // IMemoryCache in the app's RAM (given)
 builder.Services.AddSingleton<ICourseCache, CourseCache>();               // singleton: it only uses singleton caches (given)
 // TODO(ch3b-T2): replace the in-process placeholder below with Redis:
 //   builder.Services.AddStackExchangeRedisCache(o => { o.Configuration = cfg["Redis:ConnectionString"]; o.InstanceName = "eduhub:"; });
 //   (docker compose up -d starts Redis on localhost:6379; the package is already in the .csproj)
+
 builder.Services.AddDistributedMemoryCache();
 
 // ---- ch3b-T3: Output Caching -----------------------------------------------------------------
