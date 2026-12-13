@@ -52,6 +52,10 @@ builder.Services.AddSingleton<ICourseCache, CourseCache>();               // sin
 // TODO(ch3b-T2): replace the in-process placeholder below with Redis:
 //   builder.Services.AddStackExchangeRedisCache(o => { o.Configuration = cfg["Redis:ConnectionString"]; o.InstanceName = "eduhub:"; });
 //   (docker compose up -d starts Redis on localhost:6379; the package is already in the .csproj)
+builder.Services.AddOutputCache(o => o.AddPolicy(CachePolicies.Catalog, b => b
+    .Expire(TimeSpan.FromSeconds(60))
+    .Tag(CachePolicies.CoursesTag)           
+    .SetVaryByHeader("Origin"))); 
 
 builder.Services.AddDistributedMemoryCache();
 
