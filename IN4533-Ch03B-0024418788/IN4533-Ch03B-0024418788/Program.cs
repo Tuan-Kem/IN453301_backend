@@ -52,16 +52,16 @@ builder.Services.AddSingleton<ICourseCache, CourseCache>();               // sin
 // TODO(ch3b-T2): replace the in-process placeholder below with Redis:
 //   builder.Services.AddStackExchangeRedisCache(o => { o.Configuration = cfg["Redis:ConnectionString"]; o.InstanceName = "eduhub:"; });
 //   (docker compose up -d starts Redis on localhost:6379; the package is already in the .csproj)
-builder.Services.AddOutputCache(o => o.AddPolicy(CachePolicies.Catalog, b => b
-    .Expire(TimeSpan.FromSeconds(60))
-    .Tag(CachePolicies.CoursesTag)           
-    .SetVaryByHeader("Origin"))); 
 
 builder.Services.AddDistributedMemoryCache();
 
 // ---- ch3b-T3: Output Caching -----------------------------------------------------------------
 // TODO(ch3b-T3): builder.Services.AddOutputCache(...) with a policy named CachePolicies.Catalog:
 //   Expire(60 seconds), Tag(CachePolicies.CoursesTag), SetVaryByHeader("Origin"). Then app.UseOutputCache() below.
+builder.Services.AddOutputCache(o => o.AddPolicy(CachePolicies.Catalog, b => b
+    .Expire(TimeSpan.FromSeconds(60))
+    .Tag(CachePolicies.CoursesTag)           
+    .SetVaryByHeader("Origin"))); 
 
 // ---- ch3b-T4: typed HttpClient + resilience --------------------------------------------------
 // TODO(ch3b-T4): builder.Services.AddHttpClient<WeatherClient>(client => { BaseAddress = new Uri(cfg["Weather:BaseUrl"]!); UserAgent "EduHub/1.0" })
@@ -72,8 +72,27 @@ builder.Services.AddDistributedMemoryCache();
 //     CircuitBreaker.FailureRatio = 0.5, MinimumThroughput <- CircuitMinimumThroughput,
 //     SamplingDuration <- CircuitSamplingSeconds, BreakDuration <- CircuitBreakSeconds
 //   (usings: Microsoft.Extensions.Http.Resilience, Polly)
+builder.Services.AddHttpClient<WeatherClient>(client =>
+    {
+        client.BaseAddress = new Uri(cfg["Weather:BaseUrl"]!);
+        client.DefaultRequestHeaders.UserAgent.ParseAdd("EduHub/1.0");
+    })
+    .AddStandardResilienceHandler(o =>
+    {
+        o.AttemptTimeout.Timeout = TimeSpan.FromSeconds(cfg.GetValue("Weather:AttemptTimeoutSeconds", 5));
+        o.TotalRequestTimeout.Timeout = TimeSpan.FromSeconds(cfg.GetValue("Weather:TotalTimeoutSeconds", 20));
+        o.Retry.MaxRetryAttempts = cfg.GetValue("Weather:MaxRetryAttempts", 3);
+        o.Retry.Delay = TimeSpan.FromMilliseconds(cfg.GetValue("Weather:RetryDelayMs", 1000));
+        o.Retry.BackoffType = DelayBackoffType.Exponential;
+        o.Retry.UseJitter = true;
+        o.Retry.DisableForUnsafeHttpMethods();                 // never retry POST/PUT/PATCH/DELETE blindly
+        o.CircuitBreaker.FailureRatio = 0.5;
+        o.CircuitBreaker.MinimumThroughput = cfg.GetValue("Weather:CircuitMinimumThroughput", 10);
+        o.CircuitBreaker.SamplingDuration = TimeSpan.FromSeconds(cfg.GetValue("Weather:CircuitSamplingSeconds", 30));
+        o.CircuitBreaker.BreakDuration = TimeSpan.FromSeconds(cfg.GetValue("Weather:CircuitBreakSeconds", 5));
+    });
 if (builder.Environment.IsDevelopment())
-    builder.Services.AddSingleton<FakeWeatherState>();         // local stand-in for the weather API (given)
+    builder.Services.AddSingleton<FakeWeatherState>();         // local stand-in for the weather API
 
 // ---- ch3b-T5: Identity + JWT -----------------------------------------------------------------
 // TODO(ch3b-T5): builder.Services.AddIdentityCore<ApplicationUser>(o => { Password.RequiredLength = 8; User.RequireUniqueEmail = true;
@@ -84,14 +103,47 @@ if (builder.Environment.IsDevelopment())
 //   { ValidateIssuer, ValidIssuer, ValidateAudience, ValidAudience, ValidateLifetime = true, ValidateIssuerSigningKey = true,
 //     IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(secret)), ClockSkew = TimeSpan.FromMinutes(1) });
 // TODO(ch3b-T5): builder.Services.AddAuthorization();   // needed by [Authorize] on GET /api/auth/me (T6 adds the named policies)
+builder.Services.AddIdentityCore<ApplicationUser>(o =>
+    {
+        o.Password.RequiredLength = 8;
+        o.User.RequireUniqueEmail = true;
+        o.Lockout.MaxFailedAccessAttempts = 5;
+    })
+    .AddRoles<IdentityRole>()
+    .AddEntityFrameworkStores<AppDbContext>();                 // AddIdentityCore: no cookies, so JWT stays the only scheme
+builder.Services.AddScoped<ITokenService, TokenService>();
 
+var jwtSecret = cfg["Jwt:SecretKey"];
+if (string.IsNullOrWhiteSpace(jwtSecret) && !EF.IsDesignTime)
+    throw new InvalidOperationException(
+        "Jwt:SecretKey is missing. Set it with user-secrets or the environment variable Jwt__SecretKey (at least 32 characters).");
+
+builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
+    .AddJwtBearer(o => o.TokenValidationParameters = new TokenValidationParameters
+    {
+        ValidateIssuer = true,   ValidIssuer = cfg["Jwt:Issuer"],
+        ValidateAudience = true, ValidAudience = cfg["Jwt:Audience"],
+        ValidateLifetime = true,                               // an expired token is rejected
+        ValidateIssuerSigningKey = true,                       // a modified token is rejected
+        IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(jwtSecret ?? new string('x', 32))),
+        ClockSkew = TimeSpan.FromMinutes(1),                   // default is 5 minutes; tighter is safer
+    });
+builder.Services.AddAuthorization();   
 // ---- ch3b-T6: authorization policies + CORS (needs T5) ----------------------------------
 // TODO(ch3b-T6): builder.Services.AddAuthorizationBuilder()
 //   .AddPolicy(AuthPolicies.AdminOnly, p => p.RequireRole(IdentitySeeder.AdminRole))
 //   .AddPolicy(AuthPolicies.CanDeleteCourses, p => p.RequireClaim(IdentitySeeder.PermissionClaim, IdentitySeeder.CoursesDeletePermission));
 // TODO(ch3b-T6): builder.Services.AddCors(o => o.AddPolicy(AuthPolicies.CorsFrontend, p => p.WithOrigins(<Cors:AllowedOrigins from appsettings>)
 //   .AllowAnyHeader().AllowAnyMethod())). Exact origins only (the IN4529 front-end runs on http://localhost:5173): never AllowAnyOrigin.
+builder.Services.AddAuthorizationBuilder()
+    .AddPolicy(AuthPolicies.AdminOnly, p => p.RequireRole(IdentitySeeder.AdminRole))
+    .AddPolicy(AuthPolicies.CanDeleteCourses, p =>
+        p.RequireClaim(IdentitySeeder.PermissionClaim, IdentitySeeder.CoursesDeletePermission));
 
+builder.Services.AddCors(o => o.AddPolicy(AuthPolicies.CorsFrontend, p => p
+    .WithOrigins(cfg.GetSection("Cors:AllowedOrigins").Get<string[]>() ?? [])   // exact origins, never AllowAnyOrigin
+    .AllowAnyHeader()
+    .AllowAnyMethod()));
 var app = builder.Build();
 
 if (app.Environment.IsDevelopment())
@@ -121,5 +173,8 @@ app.UseMiddleware<RequestTimingMiddleware>();
 // TODO(ch3b-T5): app.UseAuthentication();                  // "who are you?"
 // TODO(ch3b-T5): app.UseAuthorization();                   // "what may you do?"  (always after UseAuthentication)
 // TODO(ch3b-T3): app.UseOutputCache();                     // after CORS and authorization
+app.UseAuthentication();                  // 2. "Who are you?"
+app.UseAuthorization();                   // 3. "What may you do?"
+app.UseOutputCache();                     // after CORS and authorization, as in the slides
 app.MapControllers();
 app.Run();

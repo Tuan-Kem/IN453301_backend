@@ -9,9 +9,10 @@ public class WeatherClient(HttpClient http)
     //   deserialized WeatherResponse (http.GetFromJsonAsync<WeatherResponse>(url, ct)).
     //   Build the URL with FormattableString.Invariant(...): on a Vietnamese machine 10.46 would otherwise become "10,46".
     //   Do not catch exceptions here: the controller maps them to 502/503/504.
-    public Task<WeatherResponse?> GetCurrentAsync(double lat, double lon, CancellationToken ct = default)
+    public async Task<WeatherResponse?> GetCurrentAsync(double lat, double lon, CancellationToken ct = default)
     {
-        _ = (http, Fields);   // remove this line when you implement the method
-        throw new NotImplementedException("TODO(ch3b-T4)");
+        // Format numbers with the invariant culture: a Vietnamese machine would otherwise produce "10,46".
+        var url = FormattableString.Invariant($"v1/forecast?latitude={lat}&longitude={lon}&{Fields}");
+        return await http.GetFromJsonAsync<WeatherResponse>(url, ct);   // throws HttpRequestException on 4xx/5xx
     }
 }
