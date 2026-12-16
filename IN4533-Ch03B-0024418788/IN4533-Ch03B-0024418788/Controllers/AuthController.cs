@@ -19,7 +19,6 @@ public class AuthController(UserManager<ApplicationUser> users, ITokenService to
     //     "Password" and return ValidationProblem(ModelState) -> 400 problem+json.
     //   - users.AddToRoleAsync(user, IdentitySeeder.MemberRole); return 201 with a UserDto (Created("/api/auth/me", dto)).
     [HttpPost("register")]
-    [HttpPost("register")]
     [ProducesResponseType<UserDto>(StatusCodes.Status201Created)]
     [ProducesResponseType<ValidationProblemDetails>(StatusCodes.Status400BadRequest)]
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status409Conflict)]
