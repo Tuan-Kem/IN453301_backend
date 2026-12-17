@@ -22,7 +22,31 @@ var builder = WebApplication.CreateBuilder(args);
 //   - File sink: CompactJsonFormatter, path = Path.Combine(ctx.HostingEnvironment.ContentRootPath, ctx.Configuration["LogFile:Path"]),
 //     RollingInterval.Day, retainedFileCountLimit from "LogFile:RetainedFiles" (default 14).
 //     An empty LogFile:Path must turn the file sink OFF (containers log to the console only).
+builder.Host.UseSerilog(preserveStaticLogger: true, configureLogger: (ctx, services, lc) =>
+{
+    lc.MinimumLevel.Information()
+      .MinimumLevel.Override("Microsoft.AspNetCore", LogEventLevel.Warning)
+      .MinimumLevel.Override("Microsoft.EntityFrameworkCore", LogEventLevel.Warning)
+      .ReadFrom.Services(services)                    // lets tests plug in an in-memory sink
+      .Enrich.FromLogContext()                        // picks up CorrelationId pushed by the middleware
+      .Enrich.WithMachineName()
+      .Enrich.WithProperty("Application", "EduHub.Api")
+      .WriteTo.Console(outputTemplate:
+          "[{Timestamp:HH:mm:ss} {Level:u3}] {CorrelationId} {Message:lj}{NewLine}{Exception}");
 
+    // Show SQL while developing; never in production logs.
+    if (ctx.HostingEnvironment.IsDevelopment())
+        lc.MinimumLevel.Override("Microsoft.EntityFrameworkCore.Database.Command", LogEventLevel.Information);
+
+    // One JSON object per line, one file per day. An empty LogFile:Path turns the file sink off
+    // (containers write to the console only; Docker collects it).
+    var logPath = ctx.Configuration["LogFile:Path"];
+    if (!string.IsNullOrWhiteSpace(logPath))
+        lc.WriteTo.File(new CompactJsonFormatter(),
+            Path.Combine(ctx.HostingEnvironment.ContentRootPath, logPath),
+            rollingInterval: RollingInterval.Day,
+            retainedFileCountLimit: ctx.Configuration.GetValue("LogFile:RetainedFiles", 14));
+});
 // Controllers; enums travel as camelCase strings ("pending") instead of numbers.
 builder.Services.AddControllers().AddJsonOptions(o =>
     o.JsonSerializerOptions.Converters.Add(new JsonStringEnumConverter(JsonNamingPolicy.CamelCase)));
@@ -36,6 +60,7 @@ builder.Services.AddDbContext<AppDbContext>(opt =>
     opt.UseNpgsql(builder.Configuration.GetConnectionString("Default")));
 
 // TODO(ch3c-T5): readiness probe: builder.Services.AddHealthChecks().AddDbContextCheck<AppDbContext>("database");
+builder.Services.AddHealthChecks().AddDbContextCheck<AppDbContext>("database");
 
 builder.Services.AddSingleton<IClock, SystemClock>();
 builder.Services.AddScoped<ICourseRepository, CourseRepository>();
@@ -70,12 +95,15 @@ if (!EF.IsDesignTime)
 app.UseExceptionHandler();
 app.UseStatusCodePages();
 // TODO(ch3c-T2): app.UseMiddleware<CorrelationIdMiddleware>() here. It must run BEFORE request logging,
+app.UseMiddleware<CorrelationIdMiddleware>();   // must run BEFORE request logging, or the request line has no id       
 //   otherwise the request summary line has no CorrelationId.
 // TODO(ch3c-T1): one summary line per HTTP request:
 //   app.UseSerilogRequestLogging(o => o.Logger = app.Services.GetRequiredService<Serilog.ILogger>());
 //   (the explicit Logger makes the middleware use this host's logger instead of the static Log.Logger.)
+app.UseSerilogRequestLogging(o => o.Logger = app.Services.GetRequiredService<Serilog.ILogger>());
 app.MapControllers();
 // TODO(ch3c-T5): app.MapHealthChecks("/health");
+app.MapHealthChecks("/health");
 app.Run();
 
 // Lets WebApplicationFactory<Program> in the test project reach this entry point.
