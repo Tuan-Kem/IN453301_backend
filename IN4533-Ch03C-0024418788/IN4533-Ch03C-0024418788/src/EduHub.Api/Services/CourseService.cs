@@ -32,12 +32,14 @@ public class CourseService : ICourseService
         var title = request.Title.Trim();
         if (await _courses.TitleExistsAsync(title))
         {
+            _log.LogWarning("Create course rejected: title {Title} already exists", title);
             return ServiceResult<CourseDto>.Conflict($"A course titled '{title}' already exists.");
         }
 
         var entity = request.ToEntity();
         _courses.Add(entity);
         await _courses.SaveChangesAsync();   // the database assigns the Id here
+        _log.LogInformation("Created course {CourseId} {Title} with capacity {Capacity}", entity.Id, entity.Title, entity.Capacity);
         return ServiceResult<CourseDto>.Ok(entity.ToDto());
     }
 
@@ -47,17 +49,20 @@ public class CourseService : ICourseService
         var entity = await _courses.GetByIdAsync(id);
         if (entity is null)
         {
+            _log.LogWarning("Update course failed: course {CourseId} does not exist", id);
             return ServiceResult<CourseDto>.NotFound($"Course {id} does not exist.");
         }
 
         var title = request.Title.Trim();
         if (await _courses.TitleExistsAsync(title, exceptId: id))
         {
+            _log.LogWarning("Update course failed: title {Title} already exists", title);
             return ServiceResult<CourseDto>.Conflict($"A course titled '{title}' already exists.");
         }
 
         request.ApplyTo(entity);             // the change tracker notices the modified fields
         await _courses.SaveChangesAsync();
+        _log.LogInformation("Updated course {CourseId}", id);
         return ServiceResult<CourseDto>.Ok(entity.ToDto());
     }
 

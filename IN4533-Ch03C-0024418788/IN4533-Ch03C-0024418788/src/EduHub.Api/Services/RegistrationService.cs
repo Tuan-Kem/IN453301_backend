@@ -84,9 +84,12 @@ public class RegistrationService : IRegistrationService
         catch (DbUpdateException ex) when (ex.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation })
         {
             // Two concurrent requests passed the check above; the unique index has the last word.
+            _log.LogWarning(ex, "Register rejected by the unique index: member {MemberId}, course {CourseId}", memberId, courseId);
             return ServiceResult<RegistrationDto>.Conflict(
                 $"Member {memberId} has already registered for course {courseId}.");
         }
+        _log.LogInformation("Member {MemberId} registered for course {CourseId} as registration {RegistrationId}",
+            memberId, courseId, registration.Id);
         return ServiceResult<RegistrationDto>.Ok(registration.ToDto());
     }
 
@@ -99,6 +102,7 @@ public class RegistrationService : IRegistrationService
             .FirstOrDefaultAsync(r => r.Id == id);
         if (registration is null)
         {
+            _log.LogWarning("Change status rejected: registration {RegistrationId} not found", id);
             return ServiceResult<RegistrationDto>.NotFound($"Registration {id} does not exist.");
         }
 
@@ -109,12 +113,16 @@ public class RegistrationService : IRegistrationService
             (RegistrationStatus.Confirmed, RegistrationStatus.Cancelled);
         if (!allowed)
         {
+            _log.LogWarning("Change status rejected: registration {RegistrationId} cannot go from {From} to {To}",
+                id, registration.Status, newStatus);
             return ServiceResult<RegistrationDto>.Conflict(
                 $"Cannot change a {registration.Status.ToString().ToLowerInvariant()} registration to {newStatus.ToString().ToLowerInvariant()}.");
         }
 
+        var previous = registration.Status;
         registration.Status = newStatus;
         await _db.SaveChangesAsync();
+        _log.LogInformation("Registration {RegistrationId} changed from {From} to {To}", id, previous, newStatus);
         return ServiceResult<RegistrationDto>.Ok(registration.ToDto());
     }
 }
