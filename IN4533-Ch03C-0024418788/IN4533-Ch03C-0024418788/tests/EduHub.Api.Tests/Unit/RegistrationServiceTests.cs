@@ -41,39 +41,77 @@ public class RegistrationServiceTests : IDisposable
     }
 
     [Fact]
-    public Task Register_SameMemberTwice_ReturnsConflict()
+    public async Task Register_SameMemberTwice_ReturnsConflict()
     {
         // TODO(ch3c-T3): register the same member twice; the second call returns ErrorKind.Conflict.
-        Assert.Fail("TODO(ch3c-T3)");
-        return Task.CompletedTask;
+        var (course, member) = await ArrangeAsync();
+        await _service.RegisterAsync(course.Id, member.Id);
+
+        var second = await _service.RegisterAsync(course.Id, member.Id);
+
+        Assert.Equal(ErrorKind.Conflict, second.Error);
     }
 
     // TODO(ch3c-T3): a [Theory] with [InlineData(RegistrationStatus.Pending, ErrorKind.Conflict)], (Confirmed, Conflict)
     //   and (Cancelled, None): a course with capacity 1 already holds one registration of that status;
     //   a second member tries to register. Only a non-cancelled registration occupies a seat.
-    [Fact]
-    public Task Register_FullnessIgnoresCancelledRegistrations()
+    [Theory]
+    [InlineData(RegistrationStatus.Pending, ErrorKind.Conflict)]     // a pending seat counts
+    [InlineData(RegistrationStatus.Confirmed, ErrorKind.Conflict)]   // a confirmed seat counts
+    [InlineData(RegistrationStatus.Cancelled, ErrorKind.None)]       // a cancelled seat is free again
+    public async Task Register_FullnessIgnoresCancelledRegistrations(RegistrationStatus existing, ErrorKind expected)
     {
-        Assert.Fail("TODO(ch3c-T3)");
-        return Task.CompletedTask;
+        var (course, first) = await ArrangeAsync(capacity: 1);
+        var second = new Member { FullName = "Second", Email = "second@dthu.edu.vn" };
+        _db.Members.Add(second);
+        _db.Registrations.Add(new Registration { Course = course, Member = first, Status = existing, RegisteredAt = _clock.UtcNow });
+        await _db.SaveChangesAsync();
+
+        var result = await _service.RegisterAsync(course.Id, second.Id);
+
+        Assert.Equal(expected, result.Error);
     }
 
     [Fact]
-    public Task Register_UnknownCourseOrMember_ReturnsNotFound()
+    public async Task Register_UnknownCourseOrMember_ReturnsNotFound()
     {
         // TODO(ch3c-T3): RegisterAsync(999, member.Id) and RegisterAsync(course.Id, 999) both return ErrorKind.NotFound.
-        Assert.Fail("TODO(ch3c-T3)");
-        return Task.CompletedTask;
+        var (course, member) = await ArrangeAsync();
+
+        Assert.Equal(ErrorKind.NotFound, (await _service.RegisterAsync(999, member.Id)).Error);
+        Assert.Equal(ErrorKind.NotFound, (await _service.RegisterAsync(course.Id, 999)).Error);
     }
 
     // TODO(ch3c-T3): a [Theory] over all status transitions, e.g.
     //   [InlineData(Pending, Confirmed, true)], [InlineData(Pending, Cancelled, true)], [InlineData(Confirmed, Cancelled, true)],
     //   [InlineData(Confirmed, Pending, false)], [InlineData(Cancelled, Confirmed, false)], ...
     //   Allowed -> ErrorKind.None and the new status is stored; not allowed -> Conflict and the status is unchanged.
-    [Fact]
-    public Task ChangeStatus_OnlyAllowedTransitionsSucceed()
+    [Theory]
+    [InlineData(RegistrationStatus.Pending, RegistrationStatus.Confirmed, true)]
+    [InlineData(RegistrationStatus.Pending, RegistrationStatus.Cancelled, true)]
+    [InlineData(RegistrationStatus.Confirmed, RegistrationStatus.Cancelled, true)]
+    [InlineData(RegistrationStatus.Confirmed, RegistrationStatus.Pending, false)]
+    [InlineData(RegistrationStatus.Cancelled, RegistrationStatus.Confirmed, false)]
+    [InlineData(RegistrationStatus.Cancelled, RegistrationStatus.Pending, false)]
+    [InlineData(RegistrationStatus.Pending, RegistrationStatus.Pending, false)]
+    public async Task ChangeStatus_OnlyAllowedTransitionsSucceed(RegistrationStatus from, RegistrationStatus to, bool allowed)
     {
-        Assert.Fail("TODO(ch3c-T3)");
-        return Task.CompletedTask;
+        var (course, member) = await ArrangeAsync();
+        var registration = new Registration { Course = course, Member = member, Status = from, RegisteredAt = _clock.UtcNow };
+        _db.Registrations.Add(registration);
+        await _db.SaveChangesAsync();
+
+        var result = await _service.ChangeStatusAsync(registration.Id, to);
+
+        Assert.Equal(allowed ? ErrorKind.None : ErrorKind.Conflict, result.Error);
+        Assert.Equal(allowed ? to : from, (await _db.Registrations.FindAsync(registration.Id))!.Status);
+    }
+
+    [Fact]
+    public async Task ChangeStatus_UnknownRegistration_ReturnsNotFound()
+    {
+        var result = await _service.ChangeStatusAsync(999, RegistrationStatus.Confirmed);
+
+        Assert.Equal(ErrorKind.NotFound, result.Error);
     }
 }
