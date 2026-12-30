@@ -18,7 +18,11 @@ builder.Services.AddScoped<IEduHubRepository, NpgsqlEduHubRepository>();
 //       o.Configuration = builder.Configuration.GetConnectionString("Redis");
 //       o.InstanceName = "eduhub:";
 //   });
-builder.Services.AddDistributedMemoryCache();
+builder.Services.AddStackExchangeRedisCache(o =>
+{
+    o.Configuration = builder.Configuration.GetConnectionString("Redis");
+    o.InstanceName = "eduhub:";
+});
 builder.Services.AddScoped<CourseService>();
 
 // TODO(bt03-2.1): AddCors with a policy that only allows http://localhost:5173
@@ -41,17 +45,19 @@ app.UseStatusCodePages();
 var api = app.MapGroup("/api/v1");
 
 // GET /api/v1/courses  ->  200 + header X-Cache: HIT | MISS
-api.MapGet("/courses", (HttpContext http) =>
+api.MapGet("/courses", async (CourseService courseService, HttpContext http, CancellationToken ct) =>
 {
     // TODO(bt03-1.2): inject CourseService, call GetCoursesAsync, then set
     //                 http.Response.Headers["X-Cache"] = result.FromCache ? "HIT" : "MISS"
     //                 and return Results.Ok(result.Courses).
-    return Results.StatusCode(StatusCodes.Status501NotImplemented);
+    var result = await courseService.GetCoursesAsync(ct);
+    http.Response.Headers["X-Cache"] = result.FromCache ? "HIT" : "MISS";
+    return Results.Ok(result.Courses);
 });
 
 // POST /api/v1/courses/{courseId}/registrations  ->  201 | 400 | 404 | 409   (given, from BT02)
 api.MapPost("/courses/{courseId:int}/registrations", async (int courseId, CreateRegistrationRequest body,
-    IEduHubRepository repo, CancellationToken ct) =>
+    IEduHubRepository repo, CourseService courseService, CancellationToken ct) =>
 {
     if (body.MemberId <= 0)
         return Results.ValidationProblem(new Dictionary<string, string[]>
@@ -73,13 +79,14 @@ api.MapPost("/courses/{courseId:int}/registrations", async (int courseId, Create
             $"Member {body.MemberId} has already registered for course {courseId}.");
 
     // TODO(bt03-1.3): the database changed -> remove the cached course list (CourseService.InvalidateAsync).
+    await courseService.InvalidateAsync(ct);
     return Results.Created($"/api/v1/registrations/{created.Id}", created);
 });
 // TODO(bt03-2.2): add .RequireRateLimiting("writes") to the POST above and the PATCH below.
 
 // PATCH /api/v1/registrations/{id}  body {"status":"confirmed"|"cancelled"}  ->  200 | 400 | 404 | 409   (given)
 api.MapPatch("/registrations/{id:int}", async (int id, UpdateStatusRequest body,
-    IEduHubRepository repo, CancellationToken ct) =>
+    IEduHubRepository repo, CourseService courseService, CancellationToken ct) =>
 {
     if (!RegistrationRules.IsValidTargetStatus(body.Status))
         return Results.ValidationProblem(new Dictionary<string, string[]>
@@ -95,6 +102,7 @@ api.MapPatch("/registrations/{id:int}", async (int id, UpdateStatusRequest body,
 
     await repo.UpdateStatusAsync(id, body.Status!, ct);
     // TODO(bt03-1.3): seat counts changed -> remove the cached course list.
+    await courseService.InvalidateAsync(ct);
     return Results.Ok(current with { Status = body.Status! });
 });
 
