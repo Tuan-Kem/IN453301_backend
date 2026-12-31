@@ -1,3 +1,5 @@
+using System.Threading.RateLimiting;
+using Microsoft.AspNetCore.RateLimiting;
 using EduHub.MiniApi;
 using EduHub.MiniApi.Caching;
 using EduHub.MiniApi.Data;
@@ -27,11 +29,48 @@ builder.Services.AddScoped<CourseService>();
 
 // TODO(bt03-2.1): AddCors with a policy that only allows http://localhost:5173
 //                 (methods GET, POST, PATCH; header Content-Type; expose X-Cache).
+const string CorsPolicy = "EduHubWeb";
+var allowedOrigins = builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>() ?? [];
+builder.Services.AddCors(o => o.AddPolicy(CorsPolicy, p => p
+    .WithOrigins(allowedOrigins)                 // never AllowAnyOrigin()
+    .WithMethods("GET", "POST", "PATCH")
+    .WithHeaders("Content-Type")
+    .WithExposedHeaders("X-Cache")               // lets browser JS read the X-Cache header
+    .SetPreflightMaxAge(TimeSpan.FromMinutes(10))));
 
 // TODO(bt03-2.2): AddRateLimiter with a fixed window policy "writes" (for example 5 requests / 60 s),
 //                 RejectionStatusCode = 429 and an OnRejected that writes Problem Details.
-
 builder.Services.AddProblemDetails();
+builder.Services.AddRateLimiter(o =>
+{
+    o.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    o.AddFixedWindowLimiter("writes", l =>
+    {
+        // Read inside the callback so tests can override the values.
+        l.PermitLimit = builder.Configuration.GetValue("RateLimiting:PermitLimit", 5);
+        l.Window = TimeSpan.FromSeconds(builder.Configuration.GetValue("RateLimiting:WindowSeconds", 60));
+        l.QueueLimit = 0;
+    });
+    o.OnRejected = async (context, ct) =>
+    {
+        var http = context.HttpContext;
+        if (context.Lease.TryGetMetadata(MetadataName.RetryAfter, out var retryAfter))
+            http.Response.Headers.RetryAfter = ((int)Math.Ceiling(retryAfter.TotalSeconds)).ToString();
+
+        await http.RequestServices.GetRequiredService<IProblemDetailsService>().WriteAsync(new ProblemDetailsContext
+        {
+            HttpContext = http,
+            ProblemDetails =
+            {
+                Type = "https://tools.ietf.org/html/rfc6585#section-4",
+                Title = "Too Many Requests",
+                Status = StatusCodes.Status429TooManyRequests,
+                Detail = "Too many write requests. Please wait and try again.",
+            },
+        });
+    };
+});
+
 
 var app = builder.Build();
 
@@ -39,8 +78,17 @@ app.UseExceptionHandler();
 app.UseStatusCodePages();
 
 // TODO(bt03-2.3): outside Development turn on UseHsts() and UseHttpsRedirection().
+if (!app.Environment.IsDevelopment())
+{
+    app.UseHsts();
+    app.UseHttpsRedirection();
+}
+
 // TODO(bt03-2.1): app.UseCors(...)       (before the rate limiter)
+app.UseCors(CorsPolicy);
+
 // TODO(bt03-2.2): app.UseRateLimiter()
+app.UseRateLimiter();
 
 var api = app.MapGroup("/api/v1");
 
@@ -81,8 +129,9 @@ api.MapPost("/courses/{courseId:int}/registrations", async (int courseId, Create
     // TODO(bt03-1.3): the database changed -> remove the cached course list (CourseService.InvalidateAsync).
     await courseService.InvalidateAsync(ct);
     return Results.Created($"/api/v1/registrations/{created.Id}", created);
-});
+})
 // TODO(bt03-2.2): add .RequireRateLimiting("writes") to the POST above and the PATCH below.
+.RequireRateLimiting("writes");
 
 // PATCH /api/v1/registrations/{id}  body {"status":"confirmed"|"cancelled"}  ->  200 | 400 | 404 | 409   (given)
 api.MapPatch("/registrations/{id:int}", async (int id, UpdateStatusRequest body,
@@ -104,7 +153,9 @@ api.MapPatch("/registrations/{id:int}", async (int id, UpdateStatusRequest body,
     // TODO(bt03-1.3): seat counts changed -> remove the cached course list.
     await courseService.InvalidateAsync(ct);
     return Results.Ok(current with { Status = body.Status! });
-});
+})
+// TODO(bt03-2.2): add .RequireRateLimiting("writes") to the POST above and the PATCH below.
+.RequireRateLimiting("writes");
 
 app.Run();
 

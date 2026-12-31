@@ -1,5 +1,7 @@
+using EduHub.MiniApi.Data;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.Extensions.Caching.Distributed;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
@@ -20,7 +22,11 @@ public class ApiFactory : WebApplicationFactory<Program>
             // TODO(bt03-3.2): so the tests need neither PostgreSQL nor Redis:
             //   - replace IEduHubRepository with Repository (services.RemoveAll<...>(), then AddSingleton)
             //   - replace IDistributedCache with an in-memory one (RemoveAll, then AddDistributedMemoryCache)
-            _ = services;
+            services.RemoveAll<IEduHubRepository>();
+            services.AddSingleton<IEduHubRepository>(Repository);
+
+            services.RemoveAll<IDistributedCache>();
+            services.AddDistributedMemoryCache();
         });
     }
 }

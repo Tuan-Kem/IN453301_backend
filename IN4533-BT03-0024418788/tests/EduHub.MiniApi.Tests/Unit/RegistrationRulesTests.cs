@@ -26,8 +26,61 @@ public class RegistrationRulesTests
     //   - IsValidTargetStatus: valid values, wrong case, empty string, null
     //   Name tests as Method_Situation_Result, e.g. HasSeat_KhoaDaDay_TraFalse.
     [Fact]
-    public void TODO_Viet_Them_Unit_Test()
+    public void HasSeat_ConDungMotCho_TraTrue()
     {
-        Assert.Fail("TODO(bt03-3.1): replace this placeholder with real unit tests.");
+        var result = RegistrationRules.HasSeat(capacity: 30, activeCount: 29);
+        Assert.True(result);
+    }
+
+    [Theory]
+    [InlineData(30, 30)]
+    [InlineData(30, 31)]
+    public void HasSeat_KhoaDaDayHoacVuotSucChua_TraFalse(int capacity, int activeCount)
+    {
+        var result = RegistrationRules.HasSeat(capacity, activeCount);
+        Assert.False(result);
+    }
+
+    [Theory]
+    [InlineData("pending", "confirmed")]
+    [InlineData("pending", "cancelled")]
+    [InlineData("confirmed", "cancelled")]
+    public void CanChangeStatus_ChuyenHopLe_TraTrue(string from, string to)
+    {
+        var result = RegistrationRules.CanChangeStatus(from, to);
+        Assert.True(result);
+    }
+
+    [Theory]
+    [InlineData("cancelled", "confirmed")]
+    [InlineData("cancelled", "pending")]
+    [InlineData("confirmed", "confirmed")]
+    [InlineData("confirmed", "pending")]
+    [InlineData("pending", "pending")]
+    public void CanChangeStatus_ChuyenKhongHopLe_TraFalse(string from, string to)
+    {
+        var result = RegistrationRules.CanChangeStatus(from, to);
+        Assert.False(result);
+    }
+
+    [Theory]
+    [InlineData("confirmed")]
+    [InlineData("cancelled")]
+    public void IsValidTargetStatus_GiaTriHopLe_TraTrue(string status)
+    {
+        var result = RegistrationRules.IsValidTargetStatus(status);
+        Assert.True(result);
+    }
+
+    [Theory]
+    [InlineData("Confirmed")]
+    [InlineData("CANCELLED")]
+    [InlineData("pending")]
+    [InlineData("")]
+    [InlineData(null)]
+    public void IsValidTargetStatus_GiaTriKhongHopLe_TraFalse(string? status)
+    {
+        var result = RegistrationRules.IsValidTargetStatus(status);
+        Assert.False(result);
     }
 }
