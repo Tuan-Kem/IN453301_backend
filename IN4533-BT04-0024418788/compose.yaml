@@ -1,0 +1,145 @@
+# EduHub mini (BT04)
+# Luồng kiến trúc: nginx -> api1, api2 -> postgres; api -> kafka -> worker.
+# Lệnh khởi chạy: cp .env.example .env && docker compose up -d --build
+name: eduhub-bt04
+
+# Cấu hình dùng chung cho 2 instance API (YAML anchor, tái sử dụng bên dưới bằng <<: *api).
+# Giúp tránh lặp lại code cấu hình giữa api1 và api2.
+x-api: &api
+  build: .                                        # Build image từ Dockerfile ở thư mục hiện tại
+  image: eduhub-bt04-api:1.0                      # Đặt tên và tag cho image sau khi build
+  environment:
+    # Hai dấu gạch dưới "__" thay cho dấu ":" trong cấu hình của .NET.
+    # Host=postgres là TÊN SERVICE trong mạng Docker Compose, tuyệt đối không dùng localhost
+    # (vì bên trong container, localhost chính là bản thân container đó).
+    ConnectionStrings__Default: Host=postgres;Port=5432;Database=eduhub;Username=eduhub;Password=${DB_PASSWORD:?Set DB_PASSWORD in .env}
+    Kafka__BootstrapServers: kafka:9092           # Địa chỉ kết nối tới Kafka broker nội bộ
+    Kafka__Topic: registration-created            # Tên topic dùng để đẩy sự kiện đăng ký mới
+  depends_on:
+    postgres:
+      condition: service_healthy                  # Chờ đến khi PostgreSQL khởi động xong và sẵn sàng nhận kết nối
+    kafka-init:
+      condition: service_completed_successfully   # Chờ container kafka-init tạo xong topic rồi API mới chạy
+  healthcheck:
+    # Base image ASP.NET runtime không cài sẵn curl hay wget:
+    # Mở trực tiếp một kết nối TCP tới cổng 8080 bằng bash và gửi HTTP GET tới /health để kiểm tra mã 200.
+    test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8080 && printf 'GET /health HTTP/1.0\\r\\nHost: localhost\\r\\n\\r\\n' >&3 && head -n1 <&3 | grep -q ' 200 '"]
+    interval: 5s                                  # Kiểm tra sức khỏe mỗi 5 giây
+    timeout: 3s                                   # Quá 3 giây không phản hồi tính là 1 lần lỗi
+    retries: 10                                   # Lỗi liên tiếp 10 lần mới đánh dấu container là unhealthy
+    start_period: 10s                             # Thời gian ân hạn 10 giây đầu để app .NET khởi động
+  restart: unless-stopped                         # Tự khởi động lại nếu container bị crash (trừ khi chủ động stop)
+  # Không khai báo "ports": các API không mở cổng trực tiếp ra ngoài, chỉ truy cập được thông qua Nginx.
+
+services:
+  # 1. NGINX (Reverse Proxy & Load Balancer)
+  nginx:
+    image: nginx:1.29-alpine
+    ports:
+      - "${WEB_PORT:-8080}:80"                    # Cổng DUY NHẤT được mở (publish) ra máy host (mặc định 8080)
+    volumes:
+      - ./nginx/eduhub.conf:/etc/nginx/conf.d/default.conf:ro   # Nạp cấu hình định tuyến/cân bằng tải (chỉ đọc)
+      - ./public:/usr/share/nginx/html:ro                      # Nạp giao diện tĩnh HTML/CSS/JS (chỉ đọc)
+    depends_on:
+      api1:
+        condition: service_healthy                # Chỉ chạy Nginx khi api1 đã khỏe mạnh
+      api2:
+        condition: service_healthy                # Chỉ chạy Nginx khi api2 đã khỏe mạnh
+    restart: unless-stopped
+
+  # 2. HAI INSTANCE BACKEND API (Chạy song song để cân bằng tải)
+  api1:
+    <<: *api                                      # Kế thừa toàn bộ cấu hình từ khối x-api ở trên
+    hostname: api1                                # Đặt hostname riêng, hiển thị trong header phản hồi X-Instance
+
+  api2:
+    <<: *api                                      # Kế thừa toàn bộ cấu hình từ khối x-api ở trên
+    hostname: api2                                # Giúp phân biệt request nào do api1 hay api2 xử lý
+
+  # 3. CƠ SỞ DỮ LIỆU POSTGRESQL 18
+  postgres:
+    image: postgres:18
+    environment:
+      POSTGRES_DB: eduhub                         # Tự động tạo database tên "eduhub" khi khởi tạo lần đầu
+      POSTGRES_USER: eduhub                       # Tạo user quản trị tên "eduhub"
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env} # Lấy mật khẩu từ file .env (báo lỗi nếu thiếu)
+    volumes:
+      - pgdata:/var/lib/postgresql                # PostgreSQL 18 lưu dữ liệu ở đường dẫn này (trên thư mục /data 1 cấp)
+      - ./sql:/docker-entrypoint-initdb.d:ro      # Các file 01-schema, 02-seed, 03-email-log chỉ chạy 1 lần duy nhất khi volume rỗng
+    # Không mở cổng 5432 ra máy host (tránh xung đột nếu máy đã cài sẵn Postgres).
+    # Để truy cập DB từ terminal, dùng lệnh: docker compose exec postgres psql -U eduhub eduhub
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U eduhub -d eduhub"]   # Công cụ có sẵn kiểm tra Postgres đã nhận kết nối chưa
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  # 4. APACHE KAFKA (Message Broker)
+  kafka:
+    image: apache/kafka:4.1.0
+    environment:
+      # Chế độ KRaft: 1 node đóng vai trò vừa là broker vừa là controller (không cần ZooKeeper), đủ dùng cho học tập.
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092      # Địa chỉ quảng bá cho các service khác kết nối vào
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1               # Phải đặt là 1 vì chỉ có duy nhất 1 broker
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"                # Tắt tự động tạo topic; bắt buộc tạo chủ động qua kafka-init
+    healthcheck:
+      # Kiểm tra xem Kafka broker đã phản hồi danh sách API version trên cổng 9092 chưa
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 > /dev/null 2>&1"]
+      interval: 5s
+      timeout: 10s
+      retries: 20
+      start_period: 10s
+    restart: unless-stopped
+    # Không publish cổng ra host: địa chỉ kafka:9092 chỉ phân giải được bên trong mạng nội bộ Docker.
+
+  # 5. KAFKA-INIT (Container chạy 1 lần để khởi tạo Topic)
+  # bt04-3.1: Container chạy một lần (one-shot) để tạo topic, sau đó tự thoát với mã 0 (thành công).
+  kafka-init:
+    image: apache/kafka:4.1.0
+    depends_on:
+      kafka:
+        condition: service_healthy                            # Chờ Kafka broker khỏe mạnh mới chạy lệnh tạo topic
+    entrypoint: ["/opt/kafka/bin/kafka-topics.sh"]
+    command:
+      - "--bootstrap-server"
+      - "kafka:9092"
+      - "--create"
+      - "--if-not-exists"                                     # Không báo lỗi nếu topic đã tồn tại từ trước
+      - "--topic"
+      - "registration-created"                                # Tên topic cần tạo
+      - "--partitions"
+      - "3"                                                   # Chia làm 3 partition để hỗ trợ xử lý song song
+      - "--replication-factor"
+      - "1"
+    restart: "no"                                             # Không khởi động lại sau khi đã chạy xong nhiệm vụ
+
+  # 6. WORKER SERVICE (Consumer xử lý bất đồng bộ)
+  worker:
+    build:
+      context: .                                              # Thư mục gốc chứa mã nguồn
+      dockerfile: worker/Dockerfile                           # Đường dẫn tới Dockerfile riêng của Worker
+    image: eduhub-bt04-worker:1.0
+    environment:
+      ConnectionStrings__Default: Host=postgres;Port=5432;Database=eduhub;Username=eduhub;Password=${DB_PASSWORD:?Set DB_PASSWORD in .env}
+      Kafka__BootstrapServers: kafka:9092
+      Kafka__Topic: registration-created
+      Kafka__GroupId: email-service                           # Consumer Group ID để Kafka quản lý vị trí đọc (offset)
+    depends_on:
+      postgres:
+        condition: service_healthy                            # Chờ DB sẵn sàng để ghi log gửi email
+      kafka-init:
+        condition: service_completed_successfully             # Chờ topic được tạo xong mới bắt đầu lắng nghe
+    restart: unless-stopped
+
+# Khai báo Named Volume giúp dữ liệu PostgreSQL không bị mất khi xóa container
+volumes:
+  pgdata:
